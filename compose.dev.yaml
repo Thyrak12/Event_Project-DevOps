@@ -1,0 +1,10 @@
+services:
+  event-db:
+    ports:
+      - "127.0.0.1:5433:5432"
+  task-db:
+    ports:
+      - "127.0.0.1:5434:5432"
+  notification-db:
+    ports:
+      - "127.0.0.1:5435:5432"

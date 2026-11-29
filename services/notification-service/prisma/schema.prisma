@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum NotificationType {
+  TASK_CREATED
+  TASK_ASSIGNED
+  TASK_STATUS_CHANGED
+}
+
+model Notification {
+  id            String           @id @default(uuid()) @db.Uuid
+  recipient     String
+  message       String
+  type          NotificationType
+  relatedTaskId String           @db.Uuid
+  isRead        Boolean          @default(false)
+  createdAt     DateTime         @default(now()) @db.Timestamptz(3)
+
+  @@index([recipient, isRead])
+  @@index([relatedTaskId])
+  @@index([createdAt])
+}

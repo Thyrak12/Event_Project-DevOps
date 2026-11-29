@@ -1,0 +1,27 @@
+{
+  "name": "@eventops/notification-service",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "prisma generate && tsc",
+    "start": "node dist/server.js",
+    "db:deploy": "prisma migrate deploy",
+    "test": "npm run build && node --test tests/http.test.cjs",
+    "test:integration": "npm run build && node --test tests/postgres.test.cjs"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.15.0",
+    "prisma": "6.19.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,24 @@
+FROM node:22-bookworm-slim AS base
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
+COPY package.json package-lock.json ./
+COPY services/event-service/package.json services/event-service/package.json
+COPY services/task-service/package.json services/task-service/package.json
+COPY services/notification-service/package.json services/notification-service/package.json
+RUN npm ci --workspace @eventops/task-service --include-workspace-root=false
+COPY services/task-service/ services/task-service/
+RUN npm run build --workspace @eventops/task-service
+
+FROM base AS runtime
+ENV NODE_ENV=production
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/services/task-service/dist ./services/task-service/dist
+COPY --from=build /app/services/task-service/prisma ./services/task-service/prisma
+COPY --from=build /app/services/task-service/generated ./services/task-service/generated
+WORKDIR /app/services/task-service
+USER node
+EXPOSE 3002
+CMD ["sh", "-c", "node /app/node_modules/prisma/build/index.js migrate deploy && exec node dist/server.js"]

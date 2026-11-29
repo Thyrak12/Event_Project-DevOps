@@ -1,0 +1,119 @@
+name: eventops
+services:
+  event-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: eventops
+      POSTGRES_PASSWORD: eventops_local
+      POSTGRES_DB: events
+    volumes:
+      - event-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "eventops", "-d", "events"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  task-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: eventops_task
+      POSTGRES_PASSWORD: task_local
+      POSTGRES_DB: tasks
+    volumes:
+      - task-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "eventops_task", "-d", "tasks"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  notification-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: eventops_notification
+      POSTGRES_PASSWORD: notification_local
+      POSTGRES_DB: notifications
+    volumes:
+      - notification-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "eventops_notification", "-d", "notifications"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  event-service:
+    build:
+      context: .
+      dockerfile: services/event-service/Dockerfile
+    environment:
+      PORT: "3001"
+      DATABASE_URL: "postgresql://eventops:eventops_local@event-db:5432/events?schema=public"
+    depends_on:
+      event-db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+  task-service:
+    build:
+      context: .
+      dockerfile: services/task-service/Dockerfile
+    environment:
+      PORT: "3002"
+      DATABASE_URL: "postgresql://eventops_task:task_local@task-db:5432/tasks?schema=public"
+      NOTIFICATION_INTERNAL_TOKEN: "${NOTIFICATION_INTERNAL_TOKEN:?Set NOTIFICATION_INTERNAL_TOKEN in .env or your shell}"
+      EVENT_SERVICE_URL: http://event-service:3001
+      NOTIFICATION_SERVICE_URL: http://notification-service:3003
+    depends_on:
+      task-db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/notification-service/Dockerfile
+    environment:
+      PORT: "3003"
+      DATABASE_URL: "postgresql://eventops_notification:notification_local@notification-db:5432/notifications?schema=public"
+      NOTIFICATION_INTERNAL_TOKEN: "${NOTIFICATION_INTERNAL_TOKEN:?Set NOTIFICATION_INTERNAL_TOKEN in .env or your shell}"
+    depends_on:
+      notification-db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+  nginx:
+    image: nginx:stable-alpine
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      - ./infrastructure/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      event-service:
+        condition: service_healthy
+      task-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  event-data:
+  notification-data:
+  task-data:

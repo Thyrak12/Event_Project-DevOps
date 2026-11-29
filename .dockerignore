@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/generated
+**/.env
+**/.env.*
+**/tests
+.git
+.npm-cache
+.pg-smoke
