@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { PrismaClient } from "../generated/client/index.js";
+import { createMetrics, logJson } from "@eventops/observability";
 import { createApp } from "./app.js";
 import { prismaNotificationStore } from "./notifications.js";
 
@@ -13,11 +14,15 @@ const token = process.env.NOTIFICATION_INTERNAL_TOKEN;
 if (!token) throw new Error("NOTIFICATION_INTERNAL_TOKEN is required");
 
 const db = new PrismaClient();
-const app = createApp(prismaNotificationStore(db), process.env.CORS_ORIGIN ?? "http://localhost:8080", token);
+const metrics = createMetrics("notification-service");
+const app = createApp(
+  prismaNotificationStore(db),
+  process.env.CORS_ORIGIN ?? "http://localhost:8080",
+  token,
+  metrics,
+);
 const server = app.listen(port, () => {
-  console.log(JSON.stringify({
-    timestamp: new Date().toISOString(), level: "info", service: "notification-service", port,
-  }));
+  logJson({ level: "info", service: "notification-service", port, event: "service_started" });
 });
 
 function shutdown() {

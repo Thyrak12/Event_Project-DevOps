@@ -1,8 +1,13 @@
 import type { Task } from "../generated/client/index.js";
+import { logJson, recordBusinessOperation, type ServiceMetrics } from "@eventops/observability";
 import type { NotificationMessage, TaskDependencies } from "./upstream.js";
 
 export async function deliverTaskNotifications(
-  upstream: TaskDependencies, task: Task, requestId: string, before?: Task,
+  upstream: TaskDependencies,
+  task: Task,
+  requestId: string,
+  before?: Task,
+  metrics?: ServiceMetrics,
 ): Promise<boolean | null> {
   if (!task.assignedTo) return null;
 
@@ -28,16 +33,17 @@ export async function deliverTaskNotifications(
   const results = await Promise.allSettled(messages.map((message) => upstream.notify(message, requestId)));
   for (const result of results) {
     if (result.status === "rejected") {
-      console.log(JSON.stringify({
-        timestamp: new Date().toISOString(),
+      logJson({
         level: "warn",
         service: "task-service",
         requestId,
         taskId: task.id,
         code: "NOTIFICATION_DELIVERY_FAILED",
         error: result.reason instanceof Error ? result.reason.message : "Notification request failed",
-      }));
+      });
     }
   }
-  return results.every((result) => result.status === "fulfilled");
+  const delivered = results.every((result) => result.status === "fulfilled");
+  if (metrics) recordBusinessOperation(metrics, "notification_delivery", delivered ? "success" : "failure");
+  return delivered;
 }

@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createMetrics, logJson } from "@eventops/observability";
 import { PrismaClient } from "../generated/client/index.js";
 import { createApp } from "./app.js";
 import { prismaTaskStore } from "./tasks.js";
@@ -29,13 +30,17 @@ function serviceUrl(key: string): string {
   return url.href;
 }
 
-const upstream = dependencies({ eventUrl, notificationUrl, internalToken: token, timeoutMs });
+const metrics = createMetrics("task-service");
+const upstream = dependencies({ eventUrl, notificationUrl, internalToken: token, timeoutMs, metrics });
 const db = new PrismaClient();
-const app = createApp(prismaTaskStore(db), process.env.CORS_ORIGIN ?? "http://localhost:8080", upstream);
+const app = createApp(
+  prismaTaskStore(db),
+  process.env.CORS_ORIGIN ?? "http://localhost:8080",
+  upstream,
+  metrics,
+);
 const server = app.listen(port, () => {
-  console.log(JSON.stringify({
-    timestamp: new Date().toISOString(), level: "info", service: "task-service", port,
-  }));
+  logJson({ level: "info", service: "task-service", port, event: "service_started" });
 });
 
 function shutdown() {

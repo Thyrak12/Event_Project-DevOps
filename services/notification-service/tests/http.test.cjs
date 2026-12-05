@@ -23,6 +23,12 @@ test("creates, lists, retrieves, and marks notifications read", async (t) => {
       return record ?? null;
     },
   });
+  const live = await request("/live");
+  assert.equal(live.status, 200);
+  assert.equal((await live.json()).data.status, "alive");
+  const metrics = await request("/metrics");
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /eventops_http_requests_total/);
   await verifyContract(request);
 });
 

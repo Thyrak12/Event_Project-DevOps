@@ -1,0 +1,59 @@
+// Alloy discovers Docker containers through the Docker socket, parses the
+// application JSON logs, and forwards them to Loki. Request IDs remain in the
+// log body rather than becoming labels because they have high cardinality.
+discovery.docker "eventops" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "eventops" {
+  targets = discovery.docker.eventops.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "eventops"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "compose_service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+}
+
+loki.source.docker "eventops" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.eventops.output
+  labels     = { job = "eventops" }
+  forward_to = [loki.process.json.receiver]
+}
+
+loki.process "json" {
+  stage.json {
+    expressions = {
+      level   = "level",
+      service = "service",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level   = "",
+      service = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

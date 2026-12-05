@@ -1,0 +1,61 @@
+groups:
+  - name: eventops-availability
+    rules:
+      - alert: EventOpsServiceDown
+        expr: up{job=~"event-service|task-service|notification-service"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "EventOps service is unavailable"
+          description: "Prometheus cannot scrape {{ $labels.job }} at {{ $labels.instance }}."
+
+      - alert: EventOpsPrometheusTargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An observability target is down"
+          description: "Prometheus target {{ $labels.job }} at {{ $labels.instance }} is down."
+
+  - name: eventops-application
+    rules:
+      - alert: EventOpsHighHttp5xxRate
+        expr: |
+          (
+            sum by (service) (rate(eventops_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum by (service) (rate(eventops_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High HTTP 5xx rate in {{ $labels.service }}"
+          description: "More than 5% of requests have returned 5xx responses for two minutes."
+
+      - alert: EventOpsHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service) (rate(eventops_http_request_duration_seconds_bucket[5m]))
+          ) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency in {{ $labels.service }}"
+          description: "The service p95 HTTP latency is above 500 milliseconds."
+
+      - alert: EventOpsUpstreamFailures
+        expr: |
+          sum by (service, upstream_service, operation) (
+            rate(eventops_upstream_requests_total{outcome="failure"}[5m])
+          ) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Upstream failures from {{ $labels.service }}"
+          description: "{{ $labels.service }} is failing {{ $labels.operation }} calls to {{ $labels.upstream_service }}."

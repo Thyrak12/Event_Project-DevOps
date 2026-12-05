@@ -4,13 +4,67 @@ EventOps contains three Express services with separate PostgreSQL databases. Ngi
 
 ## Run the full stack
 
-From `eventops/` in PowerShell, set a local service token and start Compose.
+From the repository root in PowerShell, set a local service token and start Compose.
 
 ```powershell
 $env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
 docker compose up --build -d --wait
 .\scripts\smoke.ps1
 docker compose down
+```
+
+## Run the observability stack
+
+Start the application together with Prometheus, Loki, Grafana, and Alloy from the
+project root:
+
+```powershell
+$env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
+docker compose -f compose.yaml -f compose.observability.yaml up --build -d --wait
+```
+
+For the complete manual testing and presentation procedure, see
+[observability/Run_test.md](observability/Run_test.md). The implementation and
+signal definitions are summarized in [observability/README.md](observability/README.md).
+
+The monitoring endpoints are bound to loopback for local use:
+
+| Component | URL |
+| --- | --- |
+| Grafana | `http://127.0.0.1:3000` |
+| Prometheus | `http://127.0.0.1:9090` |
+| Loki readiness | `http://127.0.0.1:3100/ready` |
+| Alloy UI | `http://127.0.0.1:12345` |
+
+Grafana automatically provisions the `EventOps Observability Overview` dashboard
+from `observability/grafana/dashboards`. It contains request rate, HTTP 5xx rate,
+p95 latency, service availability, upstream failures, Node.js process CPU and memory, and
+centralized warning/error logs. Prometheus alert rules are loaded from
+`observability/prometheus/alerts.yml` and can be viewed at
+`http://127.0.0.1:9090/alerts`.
+
+Grafana is provisioned with Prometheus and Loki data sources. The local Grafana
+credentials are `admin` / `admin`. Prometheus scrapes the three internal service
+`/metrics` endpoints, while Alloy discovers Docker containers and forwards their
+logs to Loki. The Docker socket mount is required for local container log
+collection; use a restricted monitoring host or another collector arrangement in
+production.
+
+Each application exposes `/live` for process liveness and `/health` for database
+readiness. The Compose health checks use `/health`, so a service can be alive while
+still correctly reporting that its database is not ready.
+
+Run the observability contract and correlation checks with:
+
+```powershell
+.\scripts\observability-smoke.ps1
+```
+
+Add `-FailureDemo` to stop Notification Service temporarily, create an assigned
+task, verify `notificationDelivered: false`, and restore the service:
+
+```powershell
+.\scripts\observability-smoke.ps1 -FailureDemo
 ```
 
 Alternatively, copy the root `.env.example` to `.env` and set the token there. Run Compose commands in the same shell if using the environment variable. Set `API_PORT` to change the loopback gateway port and pass the new URL to the smoke script with `-BaseUrl`.
@@ -21,7 +75,7 @@ Nginx serves `http://127.0.0.1:8080`, routes `/api/events`, `/api/tasks` and `/a
 
 Use the database-only commands below with `compose.dev.yaml` to publish each database on loopback. The Compose configuration requires the shared token even when starting only a database, so define it in the root `.env` or in each shell before running Compose.
 
-Use Node.js 22 and Docker with Compose. In PowerShell, run the following from `eventops/`.
+Use Node.js 22 and Docker with Compose. In PowerShell, run the following from the repository root.
 
 ```powershell
 docker compose -f compose.yaml -f compose.dev.yaml up -d --wait event-db
@@ -55,7 +109,7 @@ Event routes include `GET /events`, `GET /events/:id`, `POST /events`, `PUT /eve
 
 ## Run Notification Service
 
-Run these commands from `eventops/` in a separate PowerShell session. Set `NOTIFICATION_INTERNAL_TOKEN` to a shared secret that Task Service will also use.
+Run these commands from the repository root in a separate PowerShell session. Set `NOTIFICATION_INTERNAL_TOKEN` to a shared secret that Task Service will also use.
 
 ```powershell
 docker compose -f compose.yaml -f compose.dev.yaml up -d --wait notification-db
@@ -79,7 +133,7 @@ Run `npm.cmd run test:integration -w @eventops/notification-service` against its
 
 ## Run Task Service
 
-Start Event Service and Notification Service first. In a separate PowerShell session from `eventops/`, use the same `NOTIFICATION_INTERNAL_TOKEN` as Notification Service and run:
+Start Event Service and Notification Service first. In a separate PowerShell session from the repository root, use the same `NOTIFICATION_INTERNAL_TOKEN` as Notification Service and run:
 
 ```powershell
 docker compose -f compose.yaml -f compose.dev.yaml up -d --wait task-db
@@ -117,5 +171,11 @@ For the cross-service test, migrate three dedicated test databases, run `npm.cmd
 - [x] Implement Task Service and REST integration with Event and Notification services.
 - [x] Complete Event CRUD.
 - [x] Add service Dockerfiles, Compose, Nginx, and cross-service tests.
-- [ ] Verify the stack and smoke script on a working Docker engine.
-- [ ] Add CI/CD, observability, and the failure demo.
+- [x] Define application metrics and the observability logging contract.
+- [x] Add service `/metrics` endpoints and Prometheus scrape configuration.
+- [x] Add Loki and Alloy centralized container log collection.
+- [x] Add Grafana dashboards, Prometheus alert rules, and the observability smoke test.
+- [x] Add liveness and readiness endpoints.
+- [x] Add application process CPU and memory metrics to the dashboard.
+- [x] Verify the full local stack and failure demonstration.
+- [ ] Add a privileged host-level cAdvisor deployment only if the target environment requires host/container-level CPU and memory metrics.

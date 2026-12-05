@@ -18,6 +18,12 @@ test("invalid and unavailable Event Service responses prevent writes", async (t)
   const dep = dependencies({ eventUrl, notificationUrl: eventUrl, internalToken: "test", timeoutMs: 250 });
   const store = { create: () => assert.fail("should not write when the event cannot be verified") };
   const { url } = await listen(t, createApp(store, "", dep));
+  const live = await request(url, "/live");
+  assert.equal(live.status, 200);
+  assert.equal((await live.json()).data.status, "alive");
+  const metrics = await request(url, "/metrics");
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /eventops_http_requests_total/);
   const invalid = await request(url, "/tasks", "POST", { title: "A task", eventId: randomUUID() });
   assert.equal(invalid.status, 502);
   const timeout = await request(url, "/tasks", "POST", { title: "A task", eventId: slowId });

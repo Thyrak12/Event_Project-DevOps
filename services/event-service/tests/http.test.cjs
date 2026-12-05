@@ -16,7 +16,13 @@ test("creates an event, retrieves it, and reports database readiness", async (t)
     },
     async findById(id) { return events.get(id) ?? null; },
   });
+  const live = await request("/live");
+  assert.equal(live.status, 200);
+  assert.equal((await live.json()).data.status, "alive");
   assert.equal((await request("/health")).status, 200);
+  const metrics = await request("/metrics");
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /eventops_http_requests_total/);
   await verifyCreateAndRetrieve(request);
   assert.equal((await request(`/events/${randomUUID()}`)).status, 404);
 });

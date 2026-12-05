@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
+import { createMetrics, logJson } from "@eventops/observability";
 import { createApp } from "./app.js";
 import { prismaEventStore } from "./events.js";
 
@@ -10,11 +11,14 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 
 const db = new PrismaClient();
-const app = createApp(prismaEventStore(db), process.env.CORS_ORIGIN ?? "http://localhost:8080");
+const metrics = createMetrics("event-service");
+const app = createApp(
+  prismaEventStore(db),
+  process.env.CORS_ORIGIN ?? "http://localhost:8080",
+  metrics,
+);
 const server = app.listen(port, () => {
-  console.log(JSON.stringify({
-    timestamp: new Date().toISOString(), level: "info", service: "event-service", port,
-  }));
+  logJson({ level: "info", service: "event-service", port, event: "service_started" });
 });
 
 function shutdown() {

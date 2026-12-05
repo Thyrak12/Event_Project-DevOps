@@ -2,6 +2,7 @@
   "name": "eventops",
   "private": true,
   "workspaces": [
+    "packages/*",
     "services/*"
   ],
   "scripts": {
