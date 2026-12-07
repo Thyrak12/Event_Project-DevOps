@@ -2,6 +2,12 @@ name: Publish frontend to GHCR
 
 on:
   workflow_dispatch:
+    inputs:
+      gateway_url:
+        description: HTTPS URL of the API gateway
+        required: true
+        type: string
+        default: https://gateway-447341146767.asia-southeast1.run.app
 
 permissions:
   contents: read
@@ -17,10 +23,10 @@ jobs:
           PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE_ACTOR: ${{ github.actor }}
           PACKAGE_REPOSITORY: ${{ github.repository }}
-          EVENTOPS_GATEWAY_URL: ${{ vars.EVENTOPS_GATEWAY_URL }}
+          EVENTOPS_GATEWAY_URL: ${{ inputs.gateway_url }}
         run: |
           if [[ "$EVENTOPS_GATEWAY_URL" != https://* ]]; then
-            echo 'Set the EVENTOPS_GATEWAY_URL repository variable to the HTTPS gateway URL.' >&2
+            echo 'Enter the full HTTPS gateway URL in the Run workflow form.' >&2
             exit 1
           fi
           printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_ACTOR" --password-stdin
