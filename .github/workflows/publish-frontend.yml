@@ -1,0 +1,30 @@
+name: Publish frontend to GHCR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push frontend
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_ACTOR: ${{ github.actor }}
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+          EVENTOPS_GATEWAY_URL: ${{ vars.EVENTOPS_GATEWAY_URL }}
+        run: |
+          if [[ "$EVENTOPS_GATEWAY_URL" != https://* ]]; then
+            echo 'Set the EVENTOPS_GATEWAY_URL repository variable to the HTTPS gateway URL.' >&2
+            exit 1
+          fi
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_ACTOR" --password-stdin
+          image="ghcr.io/${PACKAGE_REPOSITORY,,}/frontend:${GITHUB_SHA}"
+          docker build --platform linux/amd64 --build-arg EVENTOPS_GATEWAY_URL -t "$image" frontend
+          docker push "$image"
+          printf 'Published `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"
