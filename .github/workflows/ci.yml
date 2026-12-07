@@ -1,0 +1,60 @@
+name: EventOps CI and container release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      - run: npm ci
+      - run: npm --prefix frontend ci
+      - run: npm test
+      - run: npm --prefix frontend run build
+      - run: node scripts/setup.mjs
+      - run: docker compose --parallel 1 up --build -d --wait --wait-timeout 180
+      - run: node scripts/e2e.mjs
+      - run: node scripts/broker-recovery.mjs
+      - if: failure()
+        run: docker compose logs --tail 80
+      - if: always()
+        run: docker compose down --volumes
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [user-service, event-service, task-service, notification-service, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish deployment image
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_ACTOR: ${{ github.actor }}
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_ACTOR" --password-stdin
+          image="ghcr.io/${PACKAGE_REPOSITORY,,}/$SERVICE:${GITHUB_REF_NAME}"
+          if [ "$SERVICE" = frontend ]; then
+            docker build -t "$image" frontend
+          else
+            docker build -f "services/$SERVICE/Dockerfile" -t "$image" .
+          fi
+          docker push "$image"

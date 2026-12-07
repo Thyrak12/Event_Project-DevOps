@@ -1,4 +1,7 @@
 services:
+  rabbitmq:
+    ports:
+      - "127.0.0.1:5672:5672"
   event-db:
     ports:
       - "127.0.0.1:5433:5432"
@@ -8,3 +11,6 @@ services:
   notification-db:
     ports:
       - "127.0.0.1:5435:5432"
+  user-db:
+    ports:
+      - "127.0.0.1:5436:5432"

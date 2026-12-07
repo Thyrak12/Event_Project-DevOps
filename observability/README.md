@@ -20,7 +20,7 @@ presentation procedure, read [Run_test.md](Run_test.md).
 Start the complete local stack from the repository root:
 
 ```powershell
-$env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
+node scripts/setup.mjs
 docker compose -f compose.yaml -f compose.observability.yaml up --build -d --wait
 ```
 
@@ -31,7 +31,7 @@ demonstration; production deployments should use a restricted collector setup.
 
 ## Instrumented services
 
-The Event, Task, and Notification services expose the same internal endpoint:
+The Auth, Event, Task, and Notification services expose the same internal endpoint:
 
 ```text
 GET /metrics
@@ -57,27 +57,11 @@ HTTP metric labels are limited to `method`, `route`, and `status_code`. Routes u
 Express route templates or a normalized `:id` fallback so UUIDs do not create
 unbounded metric-cardinality growth.
 
-Business operation labels are `operation` and `outcome`. Current operations include
-event CRUD, task CRUD, notification CRUD, event verification, and notification
-delivery.
-
 ## Correlation
 
-The existing `X-Request-ID` is retained as the request correlation identifier. It is
-returned to callers, written to JSON logs, and passed from Task Service to Event and
-Notification Services. The identifier is deliberately not a Prometheus label because
-request IDs have high cardinality.
+The gateway preserves the response `X-Request-ID`. Event membership lookups and domain events carry it across service calls. Request IDs are available in structured logs without becoming high-cardinality Prometheus labels.
 
-## Initial monitoring questions
-
-The implemented monitoring stack answers:
-
-1. Are all services available?
-2. Which service and endpoint receive the most traffic?
-3. What are the 4xx/5xx rates and p95 latency?
-4. Are Task Service upstream calls failing or becoming slow?
-5. Are notification deliveries succeeding?
-6. Which application processes are using excessive CPU or memory?
+For broker and delivery checks, follow [the verification runbook](Run_test.md).
 
 ## Local monitoring URLs
 

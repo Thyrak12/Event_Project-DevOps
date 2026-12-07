@@ -10,10 +10,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $composeFiles = @('-f', 'compose.yaml', '-f', 'compose.observability.yaml')
 
-if (-not $env:NOTIFICATION_INTERNAL_TOKEN) {
-    $env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
-}
-
 function Invoke-Compose([string[]]$ComposeArguments) {
     & docker compose @composeFiles @ComposeArguments
     if ($LASTEXITCODE -ne 0) {
@@ -49,7 +45,7 @@ Assert-Equal (Invoke-RestMethod "$GrafanaUrl/api/health").database 'ok' 'Grafana
 
 Write-Host 'Checking Prometheus scrape targets...'
 $targets = (Invoke-RestMethod "$PrometheusUrl/api/v1/targets").data.activeTargets
-$requiredJobs = @('event-service', 'task-service', 'notification-service', 'prometheus')
+$requiredJobs = @('event-service', 'task-service', 'notification-service', 'user-service', 'prometheus')
 foreach ($job in $requiredJobs) {
     $target = $targets | Where-Object { $_.labels.job -eq $job }
     if (-not $target) { throw "Prometheus target '$job' was not found." }
@@ -58,7 +54,12 @@ foreach ($job in $requiredJobs) {
 
 Write-Host 'Checking request correlation and log ingestion...'
 $requestId = 'observability-smoke-' + [guid]::NewGuid().ToString()
-$headers = @{ 'X-Request-ID' = $requestId }
+function New-TestAccount([string]$Name) {
+    $identity = @{ name = $Name; email = "$([guid]::NewGuid())@example.test"; password = [guid]::NewGuid().ToString() } | ConvertTo-Json
+    return (Invoke-RestMethod "$BaseUrl/api/auth/register" -Method Post -ContentType 'application/json' -Body $identity).data
+}
+$owner = New-TestAccount 'Observability owner'
+$headers = @{ 'X-Request-ID' = $requestId; Authorization = "Bearer $($owner.accessToken)" }
 $eventPayload = @{
     name = 'Observability smoke test'
     startDate = '2026-12-10T02:00:00Z'
@@ -77,25 +78,39 @@ if ($metricResult.data.result.Count -eq 0) {
 }
 
 if ($FailureDemo) {
-    Write-Host 'Running Notification Service failure demonstration...'
+    Write-Host 'Checking that a task assignment survives a Notification Service outage...'
+    $recipient = New-TestAccount 'Observability recipient'
+    $invite = @{ userId = $recipient.user.id; role = 'MEMBER' } | ConvertTo-Json
+    Invoke-RestMethod "$BaseUrl/api/events/$eventId/members" -Method Post -Headers $headers -ContentType 'application/json' -Body $invite | Out-Null
     $failureId = 'observability-failure-' + [guid]::NewGuid().ToString()
     try {
         Invoke-Compose @('stop', 'notification-service')
         $taskPayload = @{
             eventId = $eventId
-            title = 'Notification failure demonstration'
-            assignedTo = 'observability@example.com'
+            title = 'Stored while notifications are unavailable'
+            assigneeId = $recipient.user.id
             priority = 'HIGH'
         } | ConvertTo-Json
-        $taskResponse = Invoke-WebRequest "$BaseUrl/api/tasks" -Method Post -Headers @{ 'X-Request-ID' = $failureId } -ContentType 'application/json' -Body $taskPayload -UseBasicParsing
-        $task = $taskResponse.Content | ConvertFrom-Json
-        Assert-Equal $task.data.notificationDelivered $false 'Notification failure was not reported'
+        $taskHeaders = @{ 'X-Request-ID' = $failureId; Authorization = "Bearer $($owner.accessToken)" }
+        $task = (Invoke-RestMethod "$BaseUrl/api/tasks" -Method Post -Headers $taskHeaders -ContentType 'application/json' -Body $taskPayload).data.task
         Wait-ForLokiLog $failureId | Out-Null
-        Write-Host 'Failure demonstration passed: the task was stored and notification delivery failed.'
     }
     finally {
-        Invoke-Compose @('up', '-d', 'notification-service') | Out-Host
+        Invoke-Compose @('up', '-d', '--wait', 'notification-service') | Out-Host
     }
+    $recipientHeaders = @{ Authorization = "Bearer $($recipient.accessToken)" }
+    $delivered = $false
+    for ($attempt = 0; $attempt -lt 20 -and -not $delivered; $attempt++) {
+        try {
+            $inbox = (Invoke-RestMethod "$BaseUrl/api/notifications" -Headers $recipientHeaders).data
+            $delivered = [bool]($inbox | Where-Object { $_.relatedTaskId -eq $task.id -and $_.type -eq 'TASK_ASSIGNED' })
+        } catch {
+            if ($attempt -eq 19) { throw }
+        }
+        if (-not $delivered) { Start-Sleep -Seconds 1 }
+    }
+    Assert-Equal $delivered $true 'The saved assignment did not reach the recipient after service recovery'
 }
+Invoke-WebRequest "$BaseUrl/api/events/$eventId" -Method Delete -Headers $headers -UseBasicParsing | Out-Null
 
 Write-Host 'Observability smoke test passed.'

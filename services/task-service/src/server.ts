@@ -1,52 +1,73 @@
 import "dotenv/config";
-import { createMetrics, logJson } from "@eventops/observability";
-import { PrismaClient } from "../generated/client/index.js";
-import { createApp } from "./app.js";
-import { prismaTaskStore } from "./tasks.js";
+import { createServer } from "node:http";
+import type { Request, Response } from "express";
+import { z } from "zod";
+import {
+  actorId, configuredUrl, createService, finishService, internalToken,
+  ok, publicKey, relay, requestId, requireAuth, required, serve, uuid,
+} from "@eventops/platform";
+import { PrismaClient, TaskPriority, TaskStatus } from "../generated/client/index.js";
+import { publishBatch } from "./task-repository.js";
+import { tasksService } from "./workspace-tasks.js";
 
-import { dependencies } from "./upstream.js";
+const date = z.string().datetime({ offset: true }).transform((value) => new Date(value));
+const fields = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(4000).nullable().optional(),
+  assigneeId: uuid.nullable().optional(),
+  priority: z.nativeEnum(TaskPriority).optional(),
+  status: z.nativeEnum(TaskStatus).optional(),
+  dueDate: date.nullable().optional(),
+}).strict();
+const createInput = fields.extend({ eventId: uuid });
+const updateInput = fields.partial().refine((data) => Object.keys(data).length > 0, "Enter at least one change");
+const statusInput = z.object({ status: z.nativeEnum(TaskStatus) }).strict();
+const filters = z.object({
+  eventId: uuid.optional(), assigneeId: z.union([uuid, z.literal("me")]).optional(),
+  status: z.nativeEnum(TaskStatus).optional(), priority: z.nativeEnum(TaskPriority).optional(),
+  dueBefore: date.optional(),
+}).strict();
 
-const port = Number(process.env.PORT ?? "3002");
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error("PORT must be an integer between 1 and 65535");
+export function taskApp(db: PrismaClient, key: Buffer, tasks: ReturnType<typeof tasksService>) {
+  const app = createService("task-service", () => db.$queryRaw`SELECT 1`);
+  const actor = (res: Response) => ({ id: actorId(res), requestId: requestId(res) });
+  app.use("/tasks", requireAuth(key));
+
+  app.get("/tasks", async (req, res) => {
+    ok(res, await tasks.list(filters.parse(req.query), actor(res)));
+  });
+  app.get("/tasks/event/:id", async (req, res) => {
+    ok(res, await tasks.list({ eventId: uuid.parse(req.params.id) }, actor(res)));
+  });
+  app.get("/tasks/:id", async (req, res) => {
+    ok(res, await tasks.get(uuid.parse(req.params.id), actor(res)));
+  });
+  app.post("/tasks", async (req, res) => {
+    ok(res, { task: await tasks.create(createInput.parse(req.body), actor(res)) }, 201);
+  });
+  const change = (statusOnly: boolean) => async (req: Request, res: Response) => {
+    const data = statusOnly ? statusInput.parse(req.body) : updateInput.parse(req.body);
+    ok(res, { task: await tasks.change(uuid.parse(req.params.id), data, statusOnly, actor(res)) });
+  };
+  app.put("/tasks/:id", change(false));
+  app.patch("/tasks/:id/status", change(true));
+  app.delete("/tasks/:id", async (req, res) => {
+    await tasks.remove(uuid.parse(req.params.id), actor(res));
+    res.status(204).end();
+  });
+  finishService(app);
+  return app;
 }
-if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 
-const token = process.env.NOTIFICATION_INTERNAL_TOKEN;
-if (!token) throw new Error("NOTIFICATION_INTERNAL_TOKEN is required");
-
-const eventUrl = serviceUrl("EVENT_SERVICE_URL");
-const notificationUrl = serviceUrl("NOTIFICATION_SERVICE_URL");
-const timeoutMs = Number(process.env.UPSTREAM_TIMEOUT_MS ?? "3000");
-if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) {
-  throw new Error("UPSTREAM_TIMEOUT_MS must be an integer from 1 to 60000");
-}
-
-function serviceUrl(key: string): string {
-  const value = process.env[key];
-  if (!value) throw new Error(`${key} is required`);
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error(`${key} must be an HTTP URL`);
-  return url.href;
-}
-
-const metrics = createMetrics("task-service");
-const upstream = dependencies({ eventUrl, notificationUrl, internalToken: token, timeoutMs, metrics });
-const db = new PrismaClient();
-const app = createApp(
-  prismaTaskStore(db),
-  process.env.CORS_ORIGIN ?? "http://localhost:8080",
-  upstream,
-  metrics,
-);
-const server = app.listen(port, () => {
-  logJson({ level: "info", service: "task-service", port, event: "service_started" });
-});
-
-function shutdown() {
-  server.close(async () => {
+if (require.main === module) {
+  required("DATABASE_URL");
+  const db = new PrismaClient();
+  const tasks = tasksService(db, configuredUrl("EVENT_SERVICE_URL"), internalToken());
+  const app = taskApp(db, publicKey(), tasks);
+  const stopRelay = relay("task-service", (send) => publishBatch(db, send));
+  const stopReminders = tasks.startReminders();
+  serve("task-service", createServer(app), 3002, async () => {
+    await Promise.all([stopRelay(), stopReminders()]);
     await db.$disconnect();
   });
 }
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);

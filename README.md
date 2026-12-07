@@ -1,181 +1,75 @@
 # EventOps
 
-EventOps contains three Express services with separate PostgreSQL databases. Nginx is the local API entry point. Each service emits JSON request logs with an `X-Request-ID`.
+EventOps is an authenticated event and task workspace. The TypeScript Next.js dashboard talks to four independently deployable Express services through Nginx. Each service owns a PostgreSQL database. Event and task writes use transactional outboxes, RabbitMQ carries domain events, and the Notification Service stores a private inbox and delivers live updates through Socket.IO.
 
-## Run the full stack
+## Run locally
 
-From the repository root in PowerShell, set a local service token and start Compose.
+Install Node.js 22 and Docker with Compose. From the repository root, run:
 
-```powershell
-$env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
+```sh
+node scripts/setup.mjs
 docker compose up --build -d --wait
-.\scripts\smoke.ps1
-docker compose down
 ```
 
-## Run the observability stack
+Open [EventOps](http://127.0.0.1:8080/), register, and create an event. Register a second account in another browser profile. From the event’s **Members** tab, invite that address, then assign the account a task. The recipient sees the assignment in **Notifications** and **My tasks**.
 
-Start the application together with Prometheus, Loki, Grafana, and Alloy from the
-project root:
+If the Docker VM reaches its memory limit during a build, use `docker compose --parallel 1 up --build -d --wait`.
 
-```powershell
-$env:NOTIFICATION_INTERNAL_TOKEN = [guid]::NewGuid().ToString()
+Setup generates a local RSA key pair, a broker password, and an internal service credential in the ignored `.eventops/` and `.env` paths. It preserves existing values. Only Nginx is published by the base Compose configuration. Set `API_PORT` to change the loopback port. Turn on `COOKIE_SECURE=1` when serving through HTTPS and set `EVENTOPS_ORIGIN` to the public HTTPS origin.
+
+`docker compose down` stops the containers and keeps PostgreSQL and RabbitMQ volumes. On an existing installation, the migrations preserve previously stored records. Events without an owner and old notifications without an authenticated recipient stay outside the authenticated workspace. An existing passwordless profile cannot sign in or be claimed through registration. Old production data needs an operator-reviewed identity and ownership mapping.
+
+### Restore a legacy event
+
+After confirming who controls the old profile and who should own the event, run the following from the Docker host. The first command takes a password over standard input and prints the account UUID. Skip it when the owner already has an authenticated account. The second command claims only an unowned event and preserves its existing tasks.
+
+```sh
+read -r -s legacy_password
+printf '%s' "$legacy_password" | docker compose exec -T user-service node dist/activate-legacy.js user@example.com
+unset legacy_password
+docker compose exec event-service node dist/claim-legacy.js EVENT_UUID ACCOUNT_UUID
+```
+
+## Architecture and API
+
+- [Service boundaries, schemas, domain events, diagrams, and implementation order](docs/architecture.md)
+- [OpenAPI 3.1 contract](docs/openapi.json). When running locally, the [served contract](http://127.0.0.1:8080/openapi.json) can be imported into Swagger UI or an API client.
+- [GitHub Actions](.github/workflows/ci.yml) builds and tests the stack. A verified `v*` tag publishes separately deployable images to GitHub Container Registry.
+
+The UI offers event search, individual event workspaces, event-member roles, a task list and board, My Tasks, and a notification inbox. The Event Service is the authority for event membership. Owners control the event and its membership. Managers can manage its tasks. Members can see events they belong to and change the progress of tasks assigned to them. Invitations add a registered account immediately and create an in-app notification.
+
+Assignment responses report the saved task. Notification delivery happens asynchronously. A successful save therefore remains valid when RabbitMQ is briefly unavailable. Notifications are stored by recipient and source event ID. The inbox is loaded again on sign-in and reconnect.
+
+## Seed accounts
+
+On a local stack, run the seed script. It creates two demo accounts, invites the member, and assigns a sample task. The script displays the generated passwords in your terminal.
+
+```sh
+node scripts/seed.mjs
+```
+
+Set `EVENTOPS_TEST_URL` to use a different local gateway URL. The seed script targets loopback addresses.
+
+## Development and tests
+
+```sh
+npm ci
+npm --prefix frontend ci
+npm test
+npm --prefix frontend run build
+node scripts/e2e.mjs
+```
+
+Run the end-to-end test against a disposable local stack. It registers temporary accounts and verifies session rotation, event roles, assignment rules, RabbitMQ delivery, Socket.IO recipient isolation, offline history, reminders, and read state. To develop the UI with fast refresh, start the Compose API and run `npm --prefix frontend run dev`. Set `EVENTOPS_ORIGIN=http://127.0.0.1:3000` for the Auth Service if using the development browser origin, and `NEXT_PUBLIC_SOCKET_ORIGIN=http://127.0.0.1:8080` in `frontend/.env.local` for direct development Socket.IO connections.
+
+On the same disposable stack, run `node scripts/broker-recovery.mjs` to verify that a task saved while RabbitMQ is down still generates a notification after RabbitMQ restarts.
+
+The four service package scripts support independent build and start. Copy each service’s `.env.example` for a process running directly on the host. `compose.dev.yaml` publishes separate PostgreSQL ports and AMQP on loopback for that workflow. Mount the public verification key in each service and give only Auth the signing key.
+
+## Observability
+
+```sh
 docker compose -f compose.yaml -f compose.observability.yaml up --build -d --wait
 ```
 
-For the complete manual testing and presentation procedure, see
-[observability/Run_test.md](observability/Run_test.md). The implementation and
-signal definitions are summarized in [observability/README.md](observability/README.md).
-
-The monitoring endpoints are bound to loopback for local use:
-
-| Component | URL |
-| --- | --- |
-| Grafana | `http://127.0.0.1:3000` |
-| Prometheus | `http://127.0.0.1:9090` |
-| Loki readiness | `http://127.0.0.1:3100/ready` |
-| Alloy UI | `http://127.0.0.1:12345` |
-
-Grafana automatically provisions the `EventOps Observability Overview` dashboard
-from `observability/grafana/dashboards`. It contains request rate, HTTP 5xx rate,
-p95 latency, service availability, upstream failures, Node.js process CPU and memory, and
-centralized warning/error logs. Prometheus alert rules are loaded from
-`observability/prometheus/alerts.yml` and can be viewed at
-`http://127.0.0.1:9090/alerts`.
-
-Grafana is provisioned with Prometheus and Loki data sources. The local Grafana
-credentials are `admin` / `admin`. Prometheus scrapes the three internal service
-`/metrics` endpoints, while Alloy discovers Docker containers and forwards their
-logs to Loki. The Docker socket mount is required for local container log
-collection; use a restricted monitoring host or another collector arrangement in
-production.
-
-Each application exposes `/live` for process liveness and `/health` for database
-readiness. The Compose health checks use `/health`, so a service can be alive while
-still correctly reporting that its database is not ready.
-
-Run the observability contract and correlation checks with:
-
-```powershell
-.\scripts\observability-smoke.ps1
-```
-
-Add `-FailureDemo` to stop Notification Service temporarily, create an assigned
-task, verify `notificationDelivered: false`, and restore the service:
-
-```powershell
-.\scripts\observability-smoke.ps1 -FailureDemo
-```
-
-Alternatively, copy the root `.env.example` to `.env` and set the token there. Run Compose commands in the same shell if using the environment variable. Set `API_PORT` to change the loopback gateway port and pass the new URL to the smoke script with `-BaseUrl`.
-
-Nginx serves `http://127.0.0.1:8080`, routes `/api/events`, `/api/tasks` and `/api/notifications`, and blocks public access to `/api/notifications/internal`. The three service and database ports stay on the Docker network. Each application runs its Prisma migration after its database passes the health check. Compose waits for application health before starting Nginx. Stopping Compose retains the database volumes.
-
-## Run services directly
-
-Use the database-only commands below with `compose.dev.yaml` to publish each database on loopback. The Compose configuration requires the shared token even when starting only a database, so define it in the root `.env` or in each shell before running Compose.
-
-Use Node.js 22 and Docker with Compose. In PowerShell, run the following from the repository root.
-
-```powershell
-docker compose -f compose.yaml -f compose.dev.yaml up -d --wait event-db
-Copy-Item services/event-service/.env.example services/event-service/.env
-npm.cmd ci
-npm.cmd run db:deploy -w @eventops/event-service
-npm.cmd run build
-npm.cmd start -w @eventops/event-service
-```
-
-If you already have PostgreSQL, create a dedicated Event Service database and role and set its connection string in `services/event-service/.env`. Compose binds the demo database to loopback port 5433.
-
-In another terminal, run this smoke test.
-
-```powershell
-Invoke-RestMethod http://localhost:3001/health
-$eventBody = @{
-  name = 'University Tech Fair'
-  startDate = '2026-12-10T02:00:00Z'
-  endDate = '2026-12-10T10:00:00Z'
-} | ConvertTo-Json
-$created = Invoke-RestMethod http://localhost:3001/events -Method Post -ContentType 'application/json' -Body $eventBody
-Invoke-RestMethod "http://localhost:3001/events/$($created.data.id)"
-```
-
-Run `npm.cmd test` for HTTP contract tests. Run `npm.cmd run test:integration -w @eventops/event-service` against a migrated development database to verify the same flow through Prisma and PostgreSQL.
-
-Stop the service with Ctrl+C and run `docker compose down` to stop the database while retaining its volume.
-
-Event routes include `GET /events`, `GET /events/:id`, `POST /events`, `PUT /events/:id`, and `DELETE /events/:id`. PUT accepts partial updates, and the resulting end date must be after the start date. Deletion returns `204` and retains existing tasks and notifications as history. New tasks for a deleted event are rejected.
-
-## Run Notification Service
-
-Run these commands from the repository root in a separate PowerShell session. Set `NOTIFICATION_INTERNAL_TOKEN` to a shared secret that Task Service will also use.
-
-```powershell
-docker compose -f compose.yaml -f compose.dev.yaml up -d --wait notification-db
-Copy-Item services/notification-service/.env.example services/notification-service/.env
-npm.cmd run db:deploy -w @eventops/notification-service
-npm.cmd run build -w @eventops/notification-service
-npm.cmd start -w @eventops/notification-service
-```
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/health` | Check database readiness |
-| POST | `/notifications/internal` | Create a notification with the `X-Internal-Token` header |
-| GET | `/notifications` | List notifications with optional `recipient` and `isRead` filters |
-| GET | `/notifications/:id` | Get a notification |
-| PATCH | `/notifications/:id/read` | Mark a notification as read |
-
-The service listens on port 3003. Its database has its own role and volume and is available locally on loopback port 5435. The internal POST expects `recipient`, `message`, `type`, and a UUID `relatedTaskId`. Supported types are `TASK_CREATED`, `TASK_ASSIGNED`, and `TASK_STATUS_CHANGED`. Keep the internal POST off the public reverse proxy when adding Nginx.
-
-Run `npm.cmd run test:integration -w @eventops/notification-service` against its migrated development database.
-
-## Run Task Service
-
-Start Event Service and Notification Service first. In a separate PowerShell session from the repository root, use the same `NOTIFICATION_INTERNAL_TOKEN` as Notification Service and run:
-
-```powershell
-docker compose -f compose.yaml -f compose.dev.yaml up -d --wait task-db
-Copy-Item services/task-service/.env.example services/task-service/.env
-npm.cmd run db:deploy -w @eventops/task-service
-npm.cmd run build
-npm.cmd start -w @eventops/task-service
-```
-
-Task Service listens on port 3002. Its PostgreSQL database uses a separate role and volume on loopback port 5434.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/health` | Check Task database readiness |
-| GET | `/tasks` | List all tasks |
-| GET | `/tasks/:id` | Retrieve a task |
-| GET | `/tasks/event/:eventId` | List tasks for an event |
-| POST | `/tasks` | Validate the event and create a task |
-| PUT | `/tasks/:id` | Update one or more editable fields, including assignment |
-| PATCH | `/tasks/:id/status` | Update status |
-| DELETE | `/tasks/:id` | Delete the task |
-
-Create a task with `eventId` and `title`, plus optional `description`, `assignedTo`, `priority`, `status`, and `dueDate`. The event ID is fixed after creation. Priority defaults to `MEDIUM` and accepts `LOW`, `MEDIUM`, or `HIGH`. Status defaults to `TODO` and accepts `TODO`, `IN_PROGRESS`, or `COMPLETED`.
-
-Assigned task creation, reassignment, and status changes notify the current assignee. Writes return `notificationDelivered: true` when all requested notifications succeed, `false` when any attempt fails, and `null` when no notification is needed. Task writes are committed before notification delivery. Failed notifications are logged with the request ID and have no automatic retry. Event lookup failures reject task creation before any write.
-
-For the cross-service test, migrate three dedicated test databases, run `npm.cmd run build`, export their URLs as `EVENT_DATABASE_URL`, `DATABASE_URL` (Task), and `NOTIFICATION_DATABASE_URL`, then run `npm.cmd run test:integration -w @eventops/task-service`.
-
-## Project checklist
-
-- [x] Define the service boundaries, API contracts, and schemas.
-- [x] Scaffold Event Service and its initial migration.
-- [x] Implement health, create, and retrieve-by-ID routes.
-- [x] Implement Notification Service and its database migration.
-- [x] Implement Task Service and REST integration with Event and Notification services.
-- [x] Complete Event CRUD.
-- [x] Add service Dockerfiles, Compose, Nginx, and cross-service tests.
-- [x] Define application metrics and the observability logging contract.
-- [x] Add service `/metrics` endpoints and Prometheus scrape configuration.
-- [x] Add Loki and Alloy centralized container log collection.
-- [x] Add Grafana dashboards, Prometheus alert rules, and the observability smoke test.
-- [x] Add liveness and readiness endpoints.
-- [x] Add application process CPU and memory metrics to the dashboard.
-- [x] Verify the full local stack and failure demonstration.
-- [ ] Add a privileged host-level cAdvisor deployment only if the target environment requires host/container-level CPU and memory metrics.
+Grafana is available on [port 3000](http://127.0.0.1:3000) with the existing local `admin` / `admin` defaults. Prometheus runs on [port 9090](http://127.0.0.1:9090). Express services emit structured requests with correlation IDs and expose private metrics, readiness, and liveness endpoints. RabbitMQ is internal to the Compose network. The consumer uses the `eventops.notifications.dead` queue for messages that exhaust its retry policy.

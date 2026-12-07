@@ -1,5 +1,24 @@
 name: eventops
+x-runtime: &runtime
+  JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public
+  TRUST_GATEWAY: "1"
+  CORS_ORIGIN: "${EVENTOPS_ORIGIN:-http://127.0.0.1:8080}"
+x-broker: &broker
+  RABBITMQ_URL: "amqp://eventops:${RABBITMQ_PASSWORD:?Run node scripts/setup.mjs}@rabbitmq:5672"
 services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: eventops
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Run node scripts/setup.mjs}"
+    volumes:
+      - rabbit-data:/var/lib/rabbitmq
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
   event-db:
     image: postgres:16
     environment:
@@ -39,13 +58,30 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+  user-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: eventops_user
+      POSTGRES_PASSWORD: user_local
+      POSTGRES_DB: users
+    volumes:
+      - user-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "eventops_user", "-d", "users"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
   event-service:
     build:
       context: .
       dockerfile: services/event-service/Dockerfile
     environment:
+      <<: [*runtime, *broker]
       PORT: "3001"
       DATABASE_URL: "postgresql://eventops:eventops_local@event-db:5432/events?schema=public"
+      AUTH_SERVICE_URL: http://user-service:3004
+      EVENTOPS_INTERNAL_TOKEN: "${EVENTOPS_INTERNAL_TOKEN:?Run node scripts/setup.mjs}"
+    secrets: [jwt_public]
     depends_on:
       event-db:
         condition: service_healthy
@@ -61,11 +97,12 @@ services:
       context: .
       dockerfile: services/task-service/Dockerfile
     environment:
+      <<: [*runtime, *broker]
       PORT: "3002"
       DATABASE_URL: "postgresql://eventops_task:task_local@task-db:5432/tasks?schema=public"
-      NOTIFICATION_INTERNAL_TOKEN: "${NOTIFICATION_INTERNAL_TOKEN:?Set NOTIFICATION_INTERNAL_TOKEN in .env or your shell}"
+      EVENTOPS_INTERNAL_TOKEN: "${EVENTOPS_INTERNAL_TOKEN:?Run node scripts/setup.mjs}"
       EVENT_SERVICE_URL: http://event-service:3001
-      NOTIFICATION_SERVICE_URL: http://notification-service:3003
+    secrets: [jwt_public]
     depends_on:
       task-db:
         condition: service_healthy
@@ -81,9 +118,10 @@ services:
       context: .
       dockerfile: services/notification-service/Dockerfile
     environment:
+      <<: [*runtime, *broker]
       PORT: "3003"
       DATABASE_URL: "postgresql://eventops_notification:notification_local@notification-db:5432/notifications?schema=public"
-      NOTIFICATION_INTERNAL_TOKEN: "${NOTIFICATION_INTERNAL_TOKEN:?Set NOTIFICATION_INTERNAL_TOKEN in .env or your shell}"
+    secrets: [jwt_public]
     depends_on:
       notification-db:
         condition: service_healthy
@@ -94,18 +132,53 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+  user-service:
+    build:
+      context: .
+      dockerfile: services/user-service/Dockerfile
+    environment:
+      <<: *runtime
+      PORT: "3004"
+      DATABASE_URL: "postgresql://eventops_user:user_local@user-db:5432/users?schema=public"
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private
+      COOKIE_SECURE: "${COOKIE_SECURE:-0}"
+      EVENTOPS_INTERNAL_TOKEN: "${EVENTOPS_INTERNAL_TOKEN:?Run node scripts/setup.mjs}"
+    secrets: [jwt_public, jwt_private]
+    depends_on:
+      user-db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/',{signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   nginx:
     image: nginx:stable-alpine
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     volumes:
       - ./infrastructure/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docs/openapi.json:/usr/share/nginx/html/openapi.json:ro
     depends_on:
       event-service:
         condition: service_healthy
       task-service:
         condition: service_healthy
       notification-service:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      frontend:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -114,6 +187,13 @@ services:
       timeout: 3s
       retries: 5
 volumes:
+  rabbit-data:
   event-data:
   notification-data:
   task-data:
+  user-data:
+secrets:
+  jwt_public:
+    file: ./.eventops/jwt-public.pem
+  jwt_private:
+    file: ./.eventops/jwt-private.pem

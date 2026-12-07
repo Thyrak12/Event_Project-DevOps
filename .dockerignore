@@ -7,3 +7,5 @@
 .git
 .npm-cache
 .pg-smoke
+.eventops
+frontend

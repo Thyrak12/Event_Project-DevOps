@@ -12,11 +12,13 @@ enum TaskPriority {
   LOW
   MEDIUM
   HIGH
+  URGENT
 }
 
 enum TaskStatus {
   TODO
   IN_PROGRESS
+  IN_REVIEW
   COMPLETED
 }
 
@@ -26,6 +28,9 @@ model Task {
   title       String
   description String?
   assignedTo  String?
+  assigneeId  String?      @db.Uuid
+  createdBy   String?      @db.Uuid
+  reminderQueuedAt DateTime? @db.Timestamptz(3)
   priority    TaskPriority @default(MEDIUM)
   status      TaskStatus   @default(TODO)
   dueDate     DateTime?    @db.Timestamptz(3)
@@ -34,5 +39,16 @@ model Task {
 
   @@index([eventId])
   @@index([assignedTo])
+  @@index([assigneeId])
   @@index([status])
+  @@index([dueDate, reminderQueuedAt])
+}
+
+model Outbox {
+  id String @id @db.Uuid
+  envelope Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  publishedAt DateTime? @db.Timestamptz(3)
+
+  @@index([publishedAt, createdAt])
 }

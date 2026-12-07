@@ -1,0 +1,40 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String        @id @default(uuid()) @db.Uuid
+  name        String
+  email       String        @unique
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  passwordHash String?
+  sessions RefreshSession[]
+  memberships EventMember[]
+}
+
+model RefreshSession {
+  id String @id @db.Uuid
+  userId String @db.Uuid
+  familyId String @db.Uuid
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model EventMember {
+  eventId String @db.Uuid
+  userId  String @db.Uuid
+  user    User   @relation(fields: [userId], references: [id])
+
+  @@id([eventId, userId])
+  @@index([userId])
+}
