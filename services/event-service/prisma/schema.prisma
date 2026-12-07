@@ -13,6 +13,12 @@ enum EventStatus {
   COMPLETED
 }
 
+enum EventRole {
+  OWNER
+  MANAGER
+  MEMBER
+}
+
 model Event {
   id          String      @id @default(uuid()) @db.Uuid
   name        String
@@ -23,7 +29,43 @@ model Event {
   status      EventStatus @default(PLANNING)
   createdAt   DateTime    @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime    @updatedAt @db.Timestamptz(3)
+  createdBy   String?     @db.Uuid
+  members     EventMember[]
+  activity    EventActivity[]
 
   @@index([status])
   @@index([startDate])
+}
+
+model EventMember {
+  eventId String @db.Uuid
+  userId  String @db.Uuid
+  role EventRole @default(MEMBER)
+  name String
+  email String
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+  @@index([userId])
+}
+
+model EventActivity {
+  id String @id @default(uuid()) @db.Uuid
+  eventId String @db.Uuid
+  actorId String @db.Uuid
+  type String
+  detail String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, createdAt])
+}
+
+model Outbox {
+  id String @id @db.Uuid
+  envelope Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  publishedAt DateTime? @db.Timestamptz(3)
+
+  @@index([publishedAt, createdAt])
 }

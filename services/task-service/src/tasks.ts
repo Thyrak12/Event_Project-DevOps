@@ -6,16 +6,22 @@ const fields = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(4000).nullable().optional(),
   assignedTo: z.string().trim().min(1).max(320).nullable().optional(),
+  assigneeId: taskId.nullable().optional(),
   priority: z.nativeEnum(TaskPriority).optional(),
   status: z.nativeEnum(TaskStatus).optional(),
   dueDate: z.string().datetime({ offset: true }).transform((value) => new Date(value)).nullable().optional(),
 }).strict();
 
-export const taskInput = fields.extend({ eventId: taskId });
-export const taskUpdate = fields.partial().refine((data) => Object.keys(data).length > 0, "At least one field is required");
+export type AssignmentInput = { assigneeId?: string | null; assignedTo?: string | null };
+const singleAssignment = ({ assigneeId, assignedTo }: AssignmentInput) => assigneeId === undefined || assignedTo === undefined;
+const assignmentMessage = "Provide either assigneeId or assignedTo";
+export const taskInput = fields.extend({ eventId: taskId }).refine(singleAssignment, assignmentMessage);
+export const taskUpdate = fields.partial()
+  .refine((data) => Object.keys(data).length > 0, "At least one field is required")
+  .refine(singleAssignment, assignmentMessage);
 export const statusUpdate = z.object({ status: z.nativeEnum(TaskStatus) }).strict();
 
-type TaskUpdate = z.infer<typeof taskUpdate>;
+export type TaskUpdate = z.infer<typeof taskUpdate>;
 
 export interface TaskStore {
   checkHealth(): Promise<void>;

@@ -11,6 +11,7 @@ export type NotificationMessage = {
 
 export interface TaskDependencies {
   verifyEvent(eventId: string, requestId: string): Promise<void>;
+  verifyMember(eventId: string, userId: string, requestId: string): Promise<string>;
   notify(message: NotificationMessage, requestId: string): Promise<void>;
 }
 
@@ -22,6 +23,14 @@ const missingEventResponse = z.object({
   success: z.literal(false),
   error: z.object({ code: z.literal("EVENT_NOT_FOUND") }),
 });
+const membershipResponse = z.object({
+  success: z.literal(true),
+  data: z.object({
+    eventId: z.string().uuid(),
+    userId: z.string().uuid(),
+    user: z.object({ id: z.string().uuid(), email: z.string().email().max(320) }),
+  }),
+});
 
 function elapsedSeconds(startedAt: bigint): number {
   return Number(process.hrtime.bigint() - startedAt) / 1_000_000_000;
@@ -29,6 +38,7 @@ function elapsedSeconds(startedAt: bigint): number {
 
 export function dependencies(config: {
   eventUrl: string;
+  userUrl?: string;
   notificationUrl: string;
   internalToken: string;
   timeoutMs: number;
@@ -85,6 +95,35 @@ export function dependencies(config: {
           );
         }
         throw error;
+      }
+    },
+    async verifyMember(eventId, userId, requestId) {
+      const startedAt = process.hrtime.bigint();
+      let outcome: "success" | "failure" = "failure";
+      try {
+        const url = new URL(`/event-members/${eventId}/${userId}`, config.userUrl ?? "http://127.0.0.1:3004");
+        const response = await fetch(url, {
+          headers: { "X-Request-ID": requestId },
+          signal: AbortSignal.timeout(config.timeoutMs),
+          redirect: "error",
+        }).catch(() => {
+          throw new HttpError(503, "USER_SERVICE_UNAVAILABLE", "User Service could not be reached");
+        });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          if (response.status === 404) throw new HttpError(409, "ASSIGNEE_NOT_MEMBER", "The assignee must be a member of the event");
+          throw new HttpError(503, "USER_SERVICE_UNAVAILABLE", "User Service is unavailable");
+        }
+        const member = membershipResponse.safeParse(await response.json().catch(() => null));
+        if (!member.success || member.data.data.eventId.toLowerCase() !== eventId.toLowerCase()
+          || member.data.data.userId.toLowerCase() !== userId.toLowerCase()
+          || member.data.data.user.id.toLowerCase() !== userId.toLowerCase()) {
+          throw new HttpError(502, "INVALID_USER_RESPONSE", "User Service returned an invalid membership");
+        }
+        outcome = "success";
+        return member.data.data.user.email;
+      } finally {
+        if (config.metrics) recordUpstreamRequest(config.metrics, "user-service", "verify_member", outcome, elapsedSeconds(startedAt));
       }
     },
     async notify(message, requestId) {

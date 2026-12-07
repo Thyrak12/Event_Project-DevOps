@@ -11,7 +11,7 @@ import {
   type ServiceMetrics,
 } from "@eventops/observability";
 import { HttpError } from "./http-error.js";
-import { taskId, taskInput, taskUpdate, statusUpdate, type TaskStore } from "./tasks.js";
+import { taskId, taskInput, taskUpdate, statusUpdate, type AssignmentInput, type TaskStore, type TaskUpdate } from "./tasks.js";
 import { deliverTaskNotifications } from "./task-service.js";
 import type { TaskDependencies } from "./upstream.js";
 
@@ -36,6 +36,14 @@ export function createApp(
       recordBusinessOperation(metrics, operation, "failure");
       throw error;
     }
+  }
+
+  async function resolveAssignment(input: AssignmentInput, eventId: string, requestId: string): Promise<AssignmentInput> {
+    const { assigneeId } = input;
+    if (assigneeId === undefined) return input.assignedTo === undefined ? {} : { assigneeId: null };
+    if (assigneeId === null) return { assignedTo: null };
+    const assignedTo = await business("task_verify_member", () => upstream.verifyMember(eventId, assigneeId, requestId));
+    return { assignedTo };
   }
 
   app.get("/metrics", metricsHandler(metrics));
@@ -73,7 +81,8 @@ export function createApp(
     const input = taskInput.parse(req.body);
     const requestId: string = res.locals.requestId;
     await business("task_verify_event", () => upstream.verifyEvent(input.eventId, requestId));
-    const task = await business("task_create", () => store.create(input));
+    const assignment = await resolveAssignment(input, input.eventId, requestId);
+    const task = await business("task_create", () => store.create({ ...input, ...assignment }));
     const notificationDelivered = await deliverTaskNotifications(upstream, task, requestId, undefined, metrics);
     res.location(`/tasks/${task.id}`).status(201).json({
       success: true, data: { task, notificationDelivered }, requestId,
@@ -82,10 +91,21 @@ export function createApp(
 
   const updateTask = (statusOnly: boolean): express.RequestHandler => async (req, res) => {
     const id = taskId.parse(req.params.id);
-    const data = statusOnly ? statusUpdate.parse(req.body) : taskUpdate.parse(req.body);
-    const updated = await business("task_update", () => store.update(id, data));
-    if (!updated) throw new HttpError(404, "TASK_NOT_FOUND", "Task not found");
     const requestId: string = res.locals.requestId;
+    const data: TaskUpdate = statusOnly ? statusUpdate.parse(req.body) : taskUpdate.parse(req.body);
+    let assignment: AssignmentInput = {};
+    if (data.assigneeId) {
+      const task = await store.findById(id);
+      if (!task) throw new HttpError(404, "TASK_NOT_FOUND", "Task not found");
+      await business("task_verify_event", () => upstream.verifyEvent(task.eventId, requestId));
+      assignment = await resolveAssignment(data, task.eventId, requestId);
+    } else if (data.assigneeId === null) {
+      assignment = { assignedTo: null };
+    } else if ("assignedTo" in data) {
+      assignment = { assigneeId: null };
+    }
+    const updated = await business("task_update", () => store.update(id, { ...data, ...assignment }));
+    if (!updated) throw new HttpError(404, "TASK_NOT_FOUND", "Task not found");
     const notificationDelivered = await deliverTaskNotifications(upstream, updated.after, requestId, updated.before, metrics);
     res.json({ success: true, data: { task: updated.after, notificationDelivered }, requestId });
   };

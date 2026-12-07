@@ -16,7 +16,8 @@
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
     "helmet": "^8.1.0",
-    "zod": "^3.25.76"
+    "zod": "4.6.7",
+    "@eventops/platform": "0.1.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

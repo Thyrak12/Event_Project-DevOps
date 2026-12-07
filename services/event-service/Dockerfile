@@ -8,10 +8,14 @@ COPY package.json package-lock.json ./
 COPY services/event-service/package.json services/event-service/package.json
 COPY services/task-service/package.json services/task-service/package.json
 COPY services/notification-service/package.json services/notification-service/package.json
+COPY services/user-service/package.json services/user-service/package.json
 COPY packages/observability/package.json packages/observability/package.json
+COPY packages/platform/package.json packages/platform/package.json
 RUN npm ci --workspace @eventops/event-service --include-workspace-root=false
 COPY packages/observability/ packages/observability/
 RUN npm run build --workspace @eventops/observability
+COPY packages/platform/ packages/platform/
+RUN npm run build --workspace @eventops/platform
 COPY services/event-service/ services/event-service/
 RUN npm run build --workspace @eventops/event-service
 
@@ -20,6 +24,8 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/observability/package.json ./packages/observability/package.json
 COPY --from=build /app/packages/observability/dist ./packages/observability/dist
+COPY --from=build /app/packages/platform/package.json ./packages/platform/package.json
+COPY --from=build /app/packages/platform/dist ./packages/platform/dist
 COPY --from=build /app/services/event-service/dist ./services/event-service/dist
 COPY --from=build /app/services/event-service/prisma ./services/event-service/prisma
 WORKDIR /app/services/event-service

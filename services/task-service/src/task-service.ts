@@ -12,7 +12,7 @@ export async function deliverTaskNotifications(
   if (!task.assignedTo) return null;
 
   const messages: NotificationMessage[] = [];
-  if (before?.assignedTo !== task.assignedTo) {
+  if (before?.assignedTo !== task.assignedTo || (before?.assigneeId ?? null) !== (task.assigneeId ?? null)) {
     messages.push({
       recipient: task.assignedTo,
       message: `New task assigned to you: ${task.title}`,
