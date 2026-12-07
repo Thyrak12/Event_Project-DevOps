@@ -1,0 +1,25 @@
+name: Publish gateway to GHCR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push gateway
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_ACTOR: ${{ github.actor }}
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: |
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_ACTOR" --password-stdin
+          image="ghcr.io/${PACKAGE_REPOSITORY,,}/gateway:${GITHUB_SHA}"
+          docker build --platform linux/amd64 -f infrastructure/nginx/Dockerfile.cloud-run -t "$image" .
+          docker push "$image"
+          printf 'Published `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"

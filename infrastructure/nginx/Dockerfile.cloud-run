@@ -1,0 +1,6 @@
+FROM nginx:stable-alpine
+ENV PORT=8080
+ENV NGINX_ENVSUBST_FILTER="^(PORT|FRONTEND_HOST)$"
+COPY infrastructure/nginx/cloud-run.conf.template /etc/nginx/templates/default.conf.template
+COPY docs/openapi.json /usr/share/nginx/html/openapi.json
+EXPOSE 8080
