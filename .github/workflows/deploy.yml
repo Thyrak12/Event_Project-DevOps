@@ -1,0 +1,106 @@
+name: Deploy EventOps staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: GitHub Actions run ID of the published CI release
+        required: true
+        type: string
+      release_attempt:
+        description: Attempt number of the published CI release
+        required: true
+        default: "1"
+        type: string
+  workflow_call:
+    inputs:
+      release_run_id:
+        required: true
+        type: string
+      release_attempt:
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: eventops-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Activate the selected release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the release workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          RELEASE_ATTEMPT: ${{ inputs.release_attempt }}
+        run: |
+          if [[ ! "$RELEASE_RUN_ID" =~ ^[1-9][0-9]*$ || ! "$RELEASE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Use a numeric CI run ID and attempt number." >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .event == "push" and .head_branch == "main" and
+              .path == ".github/workflows/ci.yml" and .head_repository.full_name == $repo
+            ' >/dev/null
+
+      - name: Download the verified release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run_id }}
+          name: eventops-release-${{ inputs.release_attempt }}
+          path: ${{ runner.temp }}/eventops-download
+
+      - name: Deploy over SSH
+        shell: bash
+        env:
+          STAGING_HOST: ${{ vars.STAGING_SSH_HOST }}
+          STAGING_USER: ${{ vars.STAGING_SSH_USER }}
+          STAGING_DIRECTORY: ${{ vars.STAGING_DIRECTORY || '/opt/eventops' }}
+          STAGING_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          STAGING_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          staging_dir="${STAGING_DIRECTORY%/}"
+          if [[ ! "$STAGING_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
+                ! "$STAGING_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ||
+                ! "$staging_dir" =~ ^/[a-zA-Z0-9._/-]+$ ||
+                -z "$STAGING_PRIVATE_KEY" || -z "$STAGING_KNOWN_HOSTS" ]]; then
+            echo "Configure the staging SSH variables and secrets listed in README.md." >&2
+            exit 1
+          fi
+          umask 077
+          ssh_dir="$(mktemp -d "$RUNNER_TEMP/eventops-ssh.XXXXXXXX")"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$STAGING_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset STAGING_PRIVATE_KEY STAGING_KNOWN_HOSTS
+
+          ssh_options=(-i "$ssh_dir/key" -o "UserKnownHostsFile=$ssh_dir/known_hosts"
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15)
+          destination="$STAGING_USER@$STAGING_HOST"
+          release_dir="$(ssh "${ssh_options[@]}" "$destination" \
+            "test -r '$staging_dir/.env' && mkdir -p '$staging_dir/releases' && mktemp -d '$staging_dir/releases/release.XXXXXXXX'")"
+          if [[ "$release_dir" != "$staging_dir"/releases/release.* || "$release_dir" =~ [^a-zA-Z0-9._/-] ]]; then
+            echo "Staging did not return a valid release directory." >&2
+            exit 1
+          fi
+
+          scp "${ssh_options[@]}" "$RUNNER_TEMP/eventops-download/eventops-release.tar.gz" \
+            "$destination:$release_dir/eventops-release.tar.gz"
+          ssh "${ssh_options[@]}" "$destination" "bash -s -- '$staging_dir' '$release_dir'" \
+            < scripts/deploy-release.sh

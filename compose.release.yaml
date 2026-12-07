@@ -1,0 +1,10 @@
+services:
+  event-service:
+    build: !reset null
+    image: "${EVENTOPS_EVENT_IMAGE:?Set EVENTOPS_EVENT_IMAGE to the release image}"
+  task-service:
+    build: !reset null
+    image: "${EVENTOPS_TASK_IMAGE:?Set EVENTOPS_TASK_IMAGE to the release image}"
+  notification-service:
+    build: !reset null
+    image: "${EVENTOPS_NOTIFICATION_IMAGE:?Set EVENTOPS_NOTIFICATION_IMAGE to the release image}"

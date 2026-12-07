@@ -13,6 +13,28 @@ docker compose up --build -d --wait
 docker compose down
 ```
 
+## CI/CD
+
+GitHub Actions uses the Node.js version in `.nvmrc` to install dependencies, build, and run the HTTP contract tests on pull requests and pushes to `main`. Require the **Build and test** check in the branch rules for `main` to gate merges.
+
+After those checks pass on `main`, the release job builds the three Linux amd64 service images and runs [the API smoke test](scripts/smoke.ps1) against a disposable Compose stack. It pushes the tested images to GHCR as `ghcr.io/<owner>/eventops-<service>-service:<commit-sha>`. The run artifact named `eventops-release-<attempt>` contains the exact image digests and matching Compose and Nginx configuration.
+
+### Staging deployment
+
+Create a GitHub Actions environment named `staging`. Prepare a reachable Linux amd64 host with Bash, curl, Docker, and a Compose version that supports `!reset`. Give the SSH deploy user Docker access and a writable staging directory. Put a `.env` file in that directory with `NOTIFICATION_INTERNAL_TOKEN` and, optionally, `API_PORT`. If the GHCR packages are private, log that user into GHCR on the host with read access to the packages.
+
+| Environment setting | Kind | Value |
+| --- | --- | --- |
+| `STAGING_SSH_HOST` | Variable | Hostname or IPv4 address for SSH on port 22 |
+| `STAGING_SSH_USER` | Variable | SSH deploy user |
+| `STAGING_DIRECTORY` | Variable | Absolute path on the host, defaults to `/opt/eventops` |
+| `STAGING_SSH_PRIVATE_KEY` | Secret | Private key for the deploy user |
+| `STAGING_SSH_KNOWN_HOSTS` | Secret | Verified OpenSSH known-hosts entry for the host |
+
+Run **Deploy EventOps staging** from `main` with the CI run ID and attempt number to deploy a published release manually. Set the repository variable `EVENTOPS_STAGING_ENABLED` to `true` to deploy automatically after each successful publish.
+
+Staging uses the `eventops-staging` Compose project and publishes the gateway on the host’s loopback address. Deployment waits for Compose health checks and verifies the gateway and all three collection routes. If activation fails, it attempts to restore the previous healthy release. To roll back manually, select an earlier CI run and attempt whose artifact is still available. Keep database migrations compatible with the release you may need to restore.
+
 ## Run the observability stack
 
 Start the application together with Prometheus, Loki, Grafana, and Alloy from the
