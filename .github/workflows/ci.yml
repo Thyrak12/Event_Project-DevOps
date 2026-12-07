@@ -40,7 +40,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        service: [user-service, event-service, task-service, notification-service, frontend]
+        service: [user-service, event-service, task-service, notification-service, frontend, gateway]
     steps:
       - uses: actions/checkout@v4
       - name: Publish deployment image
@@ -49,11 +49,18 @@ jobs:
           PACKAGE_ACTOR: ${{ github.actor }}
           PACKAGE_REPOSITORY: ${{ github.repository }}
           SERVICE: ${{ matrix.service }}
+          EVENTOPS_GATEWAY_URL: ${{ vars.EVENTOPS_GATEWAY_URL }}
         run: |
           printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$PACKAGE_ACTOR" --password-stdin
           image="ghcr.io/${PACKAGE_REPOSITORY,,}/$SERVICE:${GITHUB_REF_NAME}"
           if [ "$SERVICE" = frontend ]; then
-            docker build -t "$image" frontend
+            if [[ "$EVENTOPS_GATEWAY_URL" != https://* ]]; then
+              echo 'Set the EVENTOPS_GATEWAY_URL repository variable to the HTTPS gateway URL.' >&2
+              exit 1
+            fi
+            docker build --build-arg EVENTOPS_GATEWAY_URL -t "$image" frontend
+          elif [ "$SERVICE" = gateway ]; then
+            docker build -f infrastructure/nginx/Dockerfile.cloud-run -t "$image" .
           else
             docker build -f "services/$SERVICE/Dockerfile" -t "$image" .
           fi
