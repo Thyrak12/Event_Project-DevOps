@@ -128,12 +128,15 @@ export function Editor({ state, onClose, notify }: { state: EditorState; onClose
             }}><option value="">Choose an event</option>
               {editableEvents.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Dropdown></label>
               : <p className="task-event full"><span>Event</span><strong>{event?.name ?? "Event"}</strong></p>}
-            <label className="full">Assignee<Dropdown value={assigneeId} disabled={!eventId || loadedEvent !== eventId}
+            <label className="full">Assignee<Dropdown value={formerAssignee && assigneeId === currentAssignee ? "" : assigneeId} disabled={!eventId || loadedEvent !== eventId}
               onChange={(event) => setAssigneeId(event.target.value)}>
-              <option value="">Unassigned</option>
-              {formerAssignee && currentAssignee && <option value={currentAssignee} disabled>Current assignment · former member</option>}
+              <option value="">{formerAssignee && assigneeId === currentAssignee ? "Choose a new assignee" : "Unassigned"}</option>
               {members?.map((member) => <option key={member.userId} value={member.userId}>{member.name} · {member.email}</option>)}
             </Dropdown></label>
+            {loadedEvent === eventId && formerAssignee && assigneeId === currentAssignee &&
+              <p className="field-hint full">The current assignee has left this event. Choose a member or{" "}
+                <button type="button" className="text-button" onClick={() => setAssigneeId("")}>clear the assignment</button>.
+              </p>}
             {memberError && <p className="form-error full" role="alert">{memberError}</p>}
             <label>Priority<Dropdown name="priority" defaultValue={state.record?.priority ?? "MEDIUM"}>
               {priorities.map((value) => <option key={value} value={value}>{label(value)}</option>)}</Dropdown></label>

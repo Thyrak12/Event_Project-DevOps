@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Action, Dropdown } from "@/components/editor";
 import { EventList } from "@/components/events";
@@ -8,7 +9,7 @@ import { changeRead, notificationUrl, useActions } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { displayDate, type Notification } from "@/lib/types";
-import { api, loadInbox, olderInbox, saveProfile, useWorkspace } from "@/lib/workspace";
+import { api, loadInbox, olderInbox, saveProfile, signOut, useWorkspace } from "@/lib/workspace";
 
 export function Dashboard() {
   const { edit } = useActions();
@@ -109,6 +110,7 @@ export function NotificationsPage() {
 }
 
 export function ProfilePage() {
+  const router = useRouter();
   const user = useWorkspace((store) => store.session?.user);
   const { notify } = useActions();
   const [busy, setBusy] = useState(false);
@@ -120,7 +122,15 @@ export function ProfilePage() {
     } catch (failure) { notify(failure instanceof Error ? failure.message : "Could not update the profile."); }
     finally { setBusy(false); }
   }
-  return <><div className="page-head"><div><h1>Profile</h1><p>Manage your display name.</p></div></div>
+  async function logout() {
+    setBusy(true);
+    try { await signOut(); router.replace("/login"); }
+    catch (failure) { notify(failure instanceof Error ? failure.message : "Sign-out failed."); }
+    finally { setBusy(false); }
+  }
+  return <><div className="page-head"><div><h1>Profile</h1><p>Manage your display name.</p></div>
+      <Button variant="outline" disabled={busy} onClick={() => void logout()}>Sign out</Button>
+    </div>
     <section className="panel profile-panel"><form className="stacked-form" onSubmit={save}>
       <label>Name<Input name="name" defaultValue={user?.name} autoComplete="name" maxLength={200} required /></label>
       <label>Email<Input value={user?.email ?? ""} type="email" readOnly /></label>
