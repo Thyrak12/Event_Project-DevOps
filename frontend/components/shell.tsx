@@ -7,7 +7,7 @@ import { io } from "socket.io-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Action, Editor } from "@/components/editor";
-import { api, loadInbox, loadWorkspace, refreshSession, signIn, signOut, useWorkspace } from "@/lib/workspace";
+import { api, evictEvent, loadInbox, loadWorkspace, refreshSession, signIn, signOut, useWorkspace } from "@/lib/workspace";
 import type { EditorState, Notification } from "@/lib/types";
 
 export const notificationUrl = (item: Notification) => item.relatedTaskId
@@ -117,18 +117,35 @@ export function Workspace({ children }: { children: ReactNode }) {
     void loadInbox().catch(() => undefined);
   }, [userId]);
   useEffect(() => {
+    if (!userId) return;
+    const refresh = () => { if (document.visibilityState === "visible") void loadWorkspace(); };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [userId]);
+  useEffect(() => {
     if (!token || !userId) return;
     const socket = io(process.env.NEXT_PUBLIC_SOCKET_ORIGIN || undefined, {
       path: "/socket.io", transports: ["websocket"], auth: { token },
     });
     socket.on("connect", () => { void loadInbox().catch(() => undefined); });
-    socket.on("notification:new", ({ id }: { id: string }) => {
+    socket.io.on("reconnect", () => { void loadWorkspace(); });
+    socket.on("notification:new", ({ id, revokedEventId }: { id: string; revokedEventId?: string }) => {
       if (notified.current.has(id)) return;
       if (notified.current.size > 500) notified.current.clear();
       notified.current.add(id);
+      if (revokedEventId) {
+        evictEvent(revokedEventId);
+        edit((current) => current && (current.kind === "event" ? current.record?.id === revokedEventId
+          : (current.record?.eventId ?? current.eventId) === revokedEventId) ? null : current);
+        void loadWorkspace();
+      }
       void loadInbox().then((items) => {
         if (useWorkspace.getState().session?.user.id !== userId) return;
-        notify(items.find((item) => item.id === id)?.title ?? "New notification");
+        const item = items.find((notification) => notification.id === id);
+        if (item && ["EVENT_INVITATION", "TASK_ASSIGNED", "TASK_REASSIGNED"].includes(item.type)) {
+          void loadWorkspace();
+        }
+        notify(item?.title ?? "New notification");
       }).catch(() => undefined);
     });
     socket.on("notifications:changed", () => { void loadInbox().catch(() => undefined); });

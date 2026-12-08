@@ -16,6 +16,7 @@ enum NotificationType {
   TASK_COMPLETED
   TASK_DEADLINE_REMINDER
   EVENT_INVITATION
+  EVENT_MEMBERSHIP_REMOVED
 }
 
 model Notification {

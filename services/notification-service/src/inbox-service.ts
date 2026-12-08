@@ -9,6 +9,13 @@ export function notification(event: DomainEvent) {
     return { ...shared, recipientUserId: data.userId, type: NotificationType.EVENT_INVITATION,
       referenceEntityId: event.eventId, title: "Event invitation", message: `You were added to ${data.eventName}.` };
   }
+  if (event.type === "event.member.removed") {
+    const data = z.object({ userId: uuid, eventName: z.string(), reason: z.string().optional() }).parse(event.data);
+    const deleted = data.reason === "event_deleted";
+    return { ...shared, recipientUserId: data.userId, type: NotificationType.EVENT_MEMBERSHIP_REMOVED,
+      referenceEntityId: event.eventId, title: deleted ? "Event deleted" : "Event access removed",
+      message: deleted ? `${data.eventName} was deleted.` : `You were removed from ${data.eventName}.` };
+  }
   if (event.type !== "task.assigned" && event.type !== "task.reassigned" && event.type !== "task.status.updated"
     && event.type !== "task.deadline.reminder") return null;
   const data = z.object({ assigneeId: uuid.nullable(), taskId: uuid, title: z.string(),

@@ -62,6 +62,12 @@ export function eventsService(db: PrismaClient, authUrl: URL, secret: string) {
     async remove(eventId: string, actor: Actor) {
       await eventTransaction(db, eventId, async (store) => {
         await access(store, eventId, actor.id, true);
+        const event = await store.get(eventId);
+        for (const member of await store.members(eventId)) {
+          if (member.userId === actor.id) continue;
+          await store.appendDomain(domainEvent("event.member.removed", eventId, actor.id, actor.requestId,
+            { userId: member.userId, role: member.role, eventName: event.name, reason: "event_deleted" }));
+        }
         await store.remove(eventId);
       });
     },

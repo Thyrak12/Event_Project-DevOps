@@ -81,7 +81,8 @@ export function TaskRow({ task, event, compact = false, board = false, actions }
   </article>;
 }
 
-export function TaskView({ eventId, mine = false }: { eventId?: string; mine?: boolean }) {
+export function TaskView({ event: scopedEvent, mine = false }: { event?: EventItem; mine?: boolean }) {
+  const eventId = scopedEvent?.id;
   const { edit } = useActions();
   const userId = useWorkspace((store) => store.session?.user.id);
   const events = useWorkspace((store) => store.events);
@@ -106,6 +107,7 @@ export function TaskView({ eventId, mine = false }: { eventId?: string; mine?: b
     (members[event.id] ?? []).forEach((person) => choices.set(person.userId, person.name));
   }
   const eventMap = new Map(events.map((event) => [event.id, event]));
+  if (scopedEvent) eventMap.set(scopedEvent.id, scopedEvent);
   const now = Date.now();
   const visible = tasks.filter((task) => {
     if (selectedId && task.eventId !== selectedId || mine && task.assigneeId !== userId || status && task.status !== status

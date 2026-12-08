@@ -70,15 +70,18 @@ await api(`events/${event.id}`, { session: outsider, status: 404 });
 for (const [person, role] of [[manager, "MANAGER"], [member, "MEMBER"]]) {
   await api(`events/${event.id}/members`, { session: owner, method: "POST", status: 201, body: { userId: person.user.id, role } });
 }
+assert.equal((await api(`events/${event.id}`, { session: member })).data.role, "MEMBER");
+assert.ok((await api("events", { session: member })).data.some((item) => item.id === event.id));
+await api(`events/${event.id}/members`, { session: member, method: "POST", status: 403, body: { userId: outsider.user.id } });
 await api(`events/${event.id}/members`, { session: manager, method: "POST", status: 403, body: { userId: outsider.user.id } });
 await api(`events/${event.id}`, { session: manager, method: "DELETE", status: 403 });
 assert.ok((await api(`events/${event.id}/timeline`, { session: member })).data.some((item) => item.type === "event.member.invited"));
 
 const memberSocket = connectSession(member);
 const outsiderSocket = connectSession(outsider);
-const memberDeliveries = new Set();
+const memberDeliveries = new Map();
 let outsiderDeliveries = 0;
-memberSocket.on("notification:new", ({ id }) => memberDeliveries.add(id));
+memberSocket.on("notification:new", (delivery) => memberDeliveries.set(delivery.id, delivery));
 outsiderSocket.on("notification:new", () => { outsiderDeliveries += 1; });
 try {
   await Promise.all([memberSocket, outsiderSocket].map((socket) => once(socket, "connect", { signal: AbortSignal.timeout(6000) })));
@@ -106,14 +109,24 @@ try {
   await api(`tasks/${task.id}/status`, { session: member, method: "PATCH", body: { status: "COMPLETED" }, status: 403 });
   await api(`tasks/${task.id}/status`, { session: manager, method: "PATCH", body: { status: "COMPLETED" } });
   await api(`events/${event.id}/members/${member.user.id}`, { session: owner, method: "DELETE", status: 204 });
+  await api(`events/${event.id}`, { session: member, status: 404 });
+  await api(`tasks/${task.id}`, { session: member, status: 404 });
+  assert.deepEqual((await api("events", { session: member })).data, []);
   assert.deepEqual((await api("tasks", { session: member })).data, []);
+  const removal = await eventually(async () => (await api("notifications", { session: member })).data
+    .find((item) => item.eventId === event.id && item.type === "EVENT_MEMBERSHIP_REMOVED"), "membership removal stored");
+  await eventually(() => memberDeliveries.get(removal.id)?.revokedEventId === event.id, "membership removal socket delivered");
   assert.equal(outsiderDeliveries, 0);
   assert.deepEqual((await api("notifications", { session: outsider })).data, []);
   await api("notifications/read-all", { session: member, method: "PATCH" });
   assert.equal((await api("notifications/unread-count", { session: member })).data.count, 0);
   await api(`events/${event.id}`, { session: owner, method: "DELETE", status: 204 });
+  await api(`events/${event.id}`, { session: manager, status: 404 });
+  assert.deepEqual((await api("tasks", { session: manager })).data, []);
+  await eventually(async () => (await api("notifications", { session: manager })).data
+    .some((item) => item.eventId === event.id && item.title === "Event deleted"), "event deletion stored for remaining members");
 } finally {
   memberSocket.close();
   outsiderSocket.close();
 }
-console.log("Passed signed sessions, event roles, member-only assignments, RabbitMQ notifications, private Socket.IO, offline inbox, reminders, and read state.");
+console.log("Passed signed sessions, event roles, assignments, membership removal, event deletion, private Socket.IO, offline inbox, reminders, and read state.");

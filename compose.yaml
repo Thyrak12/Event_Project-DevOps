@@ -24,7 +24,7 @@ services:
     environment:
       POSTGRES_USER: eventops
       POSTGRES_PASSWORD: eventops_local
-      POSTGRES_DB: events
+      POSTGRES_DB: events  
     volumes:
       - event-data:/var/lib/postgresql/data
     healthcheck:

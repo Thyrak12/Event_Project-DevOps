@@ -9,7 +9,7 @@ import { Badge, canManage, TaskRow, TaskView, useTaskActions } from "@/component
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { displayDate, eventStatuses, label, type Activity, type EventItem, type Member, type Role, type Task, type User } from "@/lib/types";
-import { api, loadMembers, loadWorkspace, useWorkspace } from "@/lib/workspace";
+import { api, ApiError, evictEvent, loadEvent, loadMembers, loadWorkspace, useWorkspace } from "@/lib/workspace";
 
 function Schedule({ event }: { event: EventItem }) {
   return <>{displayDate(event.startDate, true)} – {displayDate(event.endDate, true)}{event.location ? ` · ${event.location}` : ""}</>;
@@ -20,6 +20,31 @@ function AddMemberLink({ event, primary = false }: { event: EventItem; primary?:
     aria-label={primary ? undefined : `Add member to ${event.name}`}>
     <Icon name="user-add" /> Add member
   </Link>;
+}
+
+function DeleteEventButton({ event, onDeleted }: { event: EventItem; onDeleted?: () => void }) {
+  const { notify } = useActions();
+  const [busy, setBusy] = useState(false);
+  const title = onDeleted ? "Delete event" : `Delete ${event.name}`;
+
+  async function remove() {
+    if (busy || !window.confirm(`Delete “${event.name}”? This removes the event and its tasks for everyone.`)) return;
+    setBusy(true);
+    try {
+      await api(`events/${event.id}`, "DELETE");
+      evictEvent(event.id);
+      onDeleted?.();
+      notify("Event deleted.");
+      void loadWorkspace();
+    } catch (failure) {
+      notify(failure instanceof Error ? failure.message : "Event deletion failed.");
+    } finally { setBusy(false); }
+  }
+
+  return <Button variant="destructive" className={onDeleted ? undefined : "action-button"} aria-label={title} title={title}
+    disabled={busy} onClick={() => void remove()}>
+    <Icon name="delete" />{onDeleted && (busy ? "Deleting…" : title)}
+  </Button>;
 }
 
 export function EventList({ items, tasks, compact = false }: { items: EventItem[]; tasks: Task[]; compact?: boolean }) {
@@ -55,6 +80,7 @@ export function EventList({ items, tasks, compact = false }: { items: EventItem[
             {item.role === "OWNER" && <>
               <AddMemberLink event={item} />
               <Action name="edit" title={`Edit ${item.name}`} onClick={() => edit({ kind: "event", record: item })} />
+              <DeleteEventButton event={item} />
             </>}
           </div>
         </div>
@@ -169,25 +195,44 @@ function Timeline({ eventId }: { eventId: string }) {
 
 export function EventDetail({ id, tab }: { id: string; tab: string }) {
   const router = useRouter();
-  const { edit, notify } = useActions();
+  const { edit } = useActions();
   const event = useWorkspace((store) => store.events.find((item) => item.id === id));
   const tasks = useWorkspace((store) => store.tasks);
-  const loading = useWorkspace((store) => store.loading);
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ id: string; attempt: number; failure?: { unavailable: boolean; message: string } } | null>(null);
   useEffect(() => {
-    if (tab !== "tasks" || !location.hash) return;
+    let active = true;
+    const wasListed = useWorkspace.getState().events.some((item) => item.id === id);
+    void loadEvent(id).then(() => {
+      if (!active) return;
+      setResult({ id, attempt });
+      if (!wasListed) void loadWorkspace();
+    }).catch((failure: unknown) => {
+      if (!active) return;
+      const unavailable = failure instanceof ApiError && (failure.status === 404 || failure.status === 403);
+      if (unavailable && useWorkspace.getState().events.some((item) => item.id === id)) {
+        evictEvent(id);
+        void loadWorkspace();
+      }
+      setResult({ id, attempt, failure: { unavailable, message: failure instanceof Error ? failure.message : "Could not load the event." } });
+    });
+    return () => { active = false; };
+  }, [id, attempt]);
+  const opened = result?.id === id && result.attempt === attempt ? result : null;
+  const record = opened && !opened.failure ? event : null;
+  useEffect(() => {
+    if (!record || tab !== "tasks" || !location.hash) return;
     document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
-  }, [tab, tasks]);
-  if (!event) return <section className="panel"><h1>{loading ? "Loading event…" : "Event unavailable"}</h1>
-    {!loading && <Link className="text-button" href="/events">Back to events</Link>}</section>;
-  const record = event;
-  async function remove() {
-    if (!window.confirm(`Delete “${record.name}”?`)) return;
-    try {
-      await api(`events/${record.id}`, "DELETE");
-      await loadWorkspace();
-      router.push("/events");
-      notify("Event deleted.");
-    } catch (failure) { notify(failure instanceof Error ? failure.message : "Event deletion failed."); }
+  }, [record, tab, tasks]);
+  if (!record) {
+    return <section className="panel">
+      {!opened ? <h1>Loading event…</h1> : <>
+        <h1>{opened.failure?.unavailable === false ? "Could not load event" : "Event unavailable"}</h1>
+        {opened.failure?.unavailable === false && <p role="alert">{opened.failure.message}</p>}
+        <button className="text-button" type="button" onClick={() => retry((current) => current + 1)}>Try again</button>
+        {" · "}<Link className="text-button" href="/events">Back to events</Link>
+      </>}
+    </section>;
   }
   const related = tasks.filter((item) => item.eventId === record.id);
   return <>
@@ -195,11 +240,11 @@ export function EventDetail({ id, tab }: { id: string; tab: string }) {
       <div className="entry-actions"><Badge value={record.status} /><Badge value={record.role} />
         {record.role === "OWNER" && <>{tab !== "members" && <AddMemberLink event={record} primary />}
           <Action name="edit" title="Edit event" onClick={() => edit({ kind: "event", record })} />
-          <Action name="delete" title="Delete event" variant="ghost" onClick={() => void remove()} /></>}</div>
+          <DeleteEventButton event={record} onDeleted={() => router.push("/events")} /></>}</div>
     </div>
     <div className="event-tabs" aria-label="Event sections">{["overview", "tasks", "members", "timeline"].map((item) =>
       <Link href={`/events/${id}?tab=${item}`} key={item} aria-current={item === tab ? "page" : undefined} scroll={false}>{label(item)}</Link>)}</div>
-    {tab === "tasks" ? <TaskView eventId={id} /> : tab === "members" ? <Members event={record} key={id} />
+    {tab === "tasks" ? <TaskView event={record} /> : tab === "members" ? <Members event={record} key={id} />
       : tab === "timeline" ? <Timeline eventId={id} /> : <section className="panel">
         <h2>Event overview</h2><p className="entry-detail">{record.description || "No description."}</p>
         <div className="event-metrics"><span><strong>{related.length}</strong> tasks</span>

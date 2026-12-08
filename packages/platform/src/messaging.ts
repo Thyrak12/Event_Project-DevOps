@@ -99,11 +99,11 @@ export function relay(service: string,
   });
 }
 
-const deliverySchema = z.object({ id: uuid, recipientUserId: uuid });
-type Delivery = z.infer<typeof deliverySchema>;
+const deliverySchema = z.object({ id: uuid, recipientUserId: uuid, revokedEventId: uuid.optional() });
+export type NotificationDelivery = z.infer<typeof deliverySchema>;
 
-export function consumeNotifications(service: string, handle: (event: DomainEvent) => Promise<Delivery | null>,
-  broadcast: (delivery: Delivery) => void) {
+export function consumeNotifications(service: string, handle: (event: DomainEvent) => Promise<NotificationDelivery | null>,
+  broadcast: (delivery: NotificationDelivery) => void) {
   return brokerLoop(service, async (channel, signal) => {
     const live = await channel.assertQueue("", { exclusive: true, autoDelete: true });
     await channel.bindQueue(live.queue, inboxExchange, "");

@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import type { EventItem, Member, Notification, Session, Task, User } from "./types";
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
@@ -48,12 +48,14 @@ export const useWorkspace = create<WorkspaceState>(() => ({
 let refreshing: Promise<Session | null> | undefined;
 let workspaceVersion = 0;
 let inboxVersion = 0;
+const eventRevisions = new Map<string, number>();
 
 export function acceptSession(session: Session) {
   const current = useWorkspace.getState().session;
   if (current?.user.id !== session.user.id) {
     workspaceVersion += 1;
     inboxVersion += 1;
+    eventRevisions.clear();
     useWorkspace.setState(emptyWorkspace);
   }
   useWorkspace.setState({ session, sessionReady: true, sessionError: "" });
@@ -62,6 +64,7 @@ export function acceptSession(session: Session) {
 function clearSession() {
   workspaceVersion += 1;
   inboxVersion += 1;
+  eventRevisions.clear();
   useWorkspace.setState({ ...emptyWorkspace, session: null, sessionReady: true, sessionError: "" });
 }
 
@@ -113,16 +116,58 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
 export async function loadWorkspace() {
   const id = useWorkspace.getState().session?.user.id;
   const version = ++workspaceVersion;
-  try {
-    const [events, tasks] = await Promise.all([api<EventItem[]>("events"), api<Task[]>("tasks")]);
-    if (version === workspaceVersion && id === useWorkspace.getState().session?.user.id) {
-      useWorkspace.setState({ events, tasks, loading: false, error: "" });
+  const [events, tasks] = await Promise.allSettled([api<EventItem[]>("events"), api<Task[]>("tasks")]);
+  if (version === workspaceVersion && id === useWorkspace.getState().session?.user.id) {
+    const failed = events.status === "rejected" ? events : tasks.status === "rejected" ? tasks : null;
+    const current = useWorkspace.getState();
+    const visible = events.status === "fulfilled" ? new Set(events.value.map((event) => event.id)) : null;
+    if (visible) {
+      for (const event of current.events) {
+        if (!visible.has(event.id)) invalidateEvent(event.id);
+      }
     }
-  } catch (error) {
-    if (version === workspaceVersion && id === useWorkspace.getState().session?.user.id) {
-      useWorkspace.setState({ loading: false, error: error instanceof Error ? error.message : "Could not load the workspace." });
-    }
+    const taskList = tasks.status === "fulfilled" ? tasks.value : current.tasks;
+    useWorkspace.setState({
+      ...(events.status === "fulfilled" && { events: events.value }),
+      tasks: visible ? taskList.filter((task) => visible.has(task.eventId)) : taskList,
+      members: visible ? Object.fromEntries(Object.entries(current.members).filter(([eventId]) => visible.has(eventId))) : current.members,
+      loading: false,
+      error: failed ? failed.reason instanceof Error ? failed.reason.message : "Could not load the workspace." : "",
+    });
   }
+}
+
+function invalidateEvent(eventId: string) {
+  eventRevisions.set(eventId, (eventRevisions.get(eventId) ?? 0) + 1);
+}
+
+export function evictEvent(eventId: string) {
+  workspaceVersion += 1;
+  invalidateEvent(eventId);
+  useWorkspace.setState((state) => {
+    const members = { ...state.members };
+    delete members[eventId];
+    return {
+      events: state.events.filter((event) => event.id !== eventId),
+      tasks: state.tasks.filter((task) => task.eventId !== eventId),
+      members,
+    };
+  });
+}
+
+export async function loadEvent(eventId: string) {
+  const userId = useWorkspace.getState().session?.user.id;
+  const revision = eventRevisions.get(eventId);
+  const event = await api<EventItem>(`events/${eventId}`);
+  if (userId === useWorkspace.getState().session?.user.id && revision === eventRevisions.get(eventId)) {
+    useWorkspace.setState((state) => ({
+      events: state.events.some((item) => item.id === event.id)
+        ? state.events.map((item) => item.id === event.id ? event : item)
+        : [...state.events, event],
+    }));
+    return event;
+  }
+  throw new ApiError(404, "Event unavailable");
 }
 
 export async function loadInbox() {
@@ -143,8 +188,9 @@ export async function olderInbox(cursor: string) {
 
 export async function loadMembers(eventId: string) {
   const id = useWorkspace.getState().session?.user.id;
+  const revision = eventRevisions.get(eventId);
   const members = await api<Member[]>(`events/${eventId}/members`);
-  if (id === useWorkspace.getState().session?.user.id) {
+  if (id === useWorkspace.getState().session?.user.id && revision === eventRevisions.get(eventId)) {
     useWorkspace.setState((state) => ({ members: { ...state.members, [eventId]: members } }));
   }
   return members;

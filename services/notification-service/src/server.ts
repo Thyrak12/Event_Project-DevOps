@@ -4,7 +4,7 @@ import { Server as SocketServer } from "socket.io";
 import { z } from "zod";
 import {
   actorId, consumeNotifications, createService, finishService, HttpError, ok, publicKey,
-  requireAuth, required, serve, uuid, verifyToken, type DomainEvent,
+  requireAuth, required, serve, uuid, verifyToken, type DomainEvent, type NotificationDelivery,
 } from "@eventops/platform";
 import { PrismaClient } from "../generated/client/index.js";
 import { inboxRepository } from "./inbox-repository.js";
@@ -68,9 +68,11 @@ export function notificationServer(db: PrismaClient, key: Buffer) {
   async function persist(event: DomainEvent) {
     const data = notification(event);
     if (!data) return null;
-    return repository.record(data);
+    const delivery = await repository.record(data);
+    return event.type === "event.member.removed" ? { ...delivery, revokedEventId: event.eventId } : delivery;
   }
-  return { server, io, persist, deliver: ({ id, recipientUserId }: { id: string; recipientUserId: string }) => room(recipientUserId).emit("notification:new", { id }) };
+  return { server, io, persist, deliver: ({ id, recipientUserId, revokedEventId }: NotificationDelivery) =>
+    room(recipientUserId).emit("notification:new", { id, revokedEventId }) };
 }
 
 if (require.main === module) {
